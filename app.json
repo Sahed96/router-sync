@@ -26,6 +26,20 @@
         "projectId": "258a3f46-ac77-4a8e-9dcd-63186f84fd76"
       }
     },
-    "owner": "sk_18"
+    "owner": "sk_18",
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "buildArchs": [
+              "arm64-v8a"
+            ],
+            "enableProguardInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ]
+    ]
   }
 }
