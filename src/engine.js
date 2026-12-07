@@ -467,38 +467,17 @@ export class RouterClient {
     } catch { return []; }
   }
 
-  // System log rows (form verified against the reference library):
-  // each row is { time, type, level, content }, oldest first.
-  async getSystemLog() {
-    try {
-      const d = await this.request('admin/syslog?form=log', 'operation=load');
-      const entries = this._rows(d, 'log').map((r) => ({
-        time: r.time || '',
-        type: r.type || '',
-        level: r.level || '',
-        text: r.content || '',
-      })).filter((e) => e.text || e.time);
-      // Normalise to newest first for display.
-      if (entries.length > 1 && entries[0].time &&
-          entries[entries.length - 1].time > entries[0].time) {
-        entries.reverse();
-      }
-      return entries;
-    } catch { return []; }
-  }
-
   // Everything the "More" tab shows, fetched once after login.
   async getExtras() {
-    const [leases, reservations, forwards, accessControl, mesh, syslog] =
+    const [leases, reservations, forwards, accessControl, mesh] =
       await Promise.all([
         this.getDhcpLeases(),
         this.getReservations(),
         this.getPortForwards(),
         this.getAccessControl(),
         this.getMeshNodes(),
-        this.getSystemLog(),
       ]);
-    return { leases, reservations, forwards, accessControl, mesh, syslog };
+    return { leases, reservations, forwards, accessControl, mesh };
   }
 
   // Round-trip time to the router itself (unauthenticated keys form).

@@ -17,8 +17,16 @@ import Svg, { Path, Polyline } from 'react-native-svg';
 import { RouterClient } from './src/engine';
 import { pingInternet, testDownload, testUpload } from './src/speedtest';
 
-const ROUTER_HOST = 'http://192.168.1.1';
+const DEFAULT_ROUTER_IP = '192.168.1.1';
 const REFRESH_MS = 10000;
+
+// Accept "192.168.0.1" or "http://192.168.0.1" and normalise to a base URL.
+function normalizeHost(input) {
+  let h = String(input || '').trim();
+  if (!h) return `http://${DEFAULT_ROUTER_IP}`;
+  if (!/^https?:\/\//i.test(h)) h = `http://${h}`;
+  return h.replace(/\/+$/, '');
+}
 
 function fmtBytes(n) {
   if (!n) return '0 B';
@@ -176,6 +184,7 @@ const TABS = [
 
 function AppInner() {
   const [password, setPassword] = useState('');
+  const [routerIp, setRouterIp] = useState(DEFAULT_ROUTER_IP);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyText, setBusyText] = useState('');
@@ -313,7 +322,7 @@ function AppInner() {
     setError('');
     let step = 'starting';
     try {
-      const client = new RouterClient(ROUTER_HOST, password.trim());
+      const client = new RouterClient(normalizeHost(routerIp), password.trim());
       step = 'logging in';
       setBusyText('Logging in…');
       await client.authorize();
@@ -451,8 +460,18 @@ function AppInner() {
         <StatusBar style="dark" />
         <View style={styles.loginWrap}>
           <Text style={styles.logo}>Router Sync</Text>
-          <Text style={styles.subtitle}>Mercusys MR80X · {ROUTER_HOST}</Text>
+          <Text style={styles.subtitle}>Mercusys MR80X · {routerIp.trim() || DEFAULT_ROUTER_IP}</Text>
           <View style={styles.inputRow}>
+            <TextInput
+              style={styles.inputFlex}
+              placeholder="Router IP"
+              value={routerIp}
+              onChangeText={setRouterIp}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+          <View style={[styles.inputRow, styles.inputGap]}>
             <TextInput
               style={styles.inputFlex}
               placeholder="Router admin password"
@@ -502,15 +521,6 @@ function AppInner() {
     if (b.isC64) return 1;
     return (b.trafficBytes || 0) - (a.trafficBytes || 0);
   });
-  const bandCounts = { g24: 0, g5: 0, wired: 0 };
-  let totalTrafficBytes = 0;
-  for (const d of status.devices) {
-    const t = String(d.type || '').toLowerCase();
-    if (t === 'wired') bandCounts.wired += 1;
-    else if (t.includes('2.4')) bandCounts.g24 += 1;
-    else if (t.includes('5')) bandCounts.g5 += 1;
-    totalTrafficBytes += d.trafficBytes || 0;
-  }
   const contentAnim = {
     opacity: fadeRef.current,
     transform: [{
@@ -575,17 +585,6 @@ function AppInner() {
                     the WARP entry off/on.
                   </Text>
                 )}
-              </View>
-
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>Network summary</Text>
-                <View style={styles.summaryChips}>
-                  <Text style={styles.devChip}>{status.devices.length} devices</Text>
-                  <Text style={styles.devChip}>2.4G · {bandCounts.g24}</Text>
-                  <Text style={styles.devChip}>5G · {bandCounts.g5}</Text>
-                  <Text style={styles.devChip}>Wired · {bandCounts.wired}</Text>
-                  <Text style={styles.devChip}>Total traffic {fmtBytes(totalTrafficBytes)}</Text>
-                </View>
               </View>
 
               <View style={styles.card}>
@@ -779,18 +778,6 @@ function AppInner() {
                 ))}
               </View>
 
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>System log ({(extras.syslog || []).length})</Text>
-                {(extras.syslog || []).length === 0 && <Text style={styles.emptyText}>No log entries found.</Text>}
-                {(extras.syslog || []).slice(0, 50).map((e, i) => (
-                  <View key={i} style={styles.logEntry}>
-                    <Text style={styles.logMeta}>
-                      {[e.time, e.type, e.level].filter(Boolean).join(' · ')}
-                    </Text>
-                    <Text style={styles.logText}>{e.text}</Text>
-                  </View>
-                ))}
-              </View>
             </>
           )}
 
@@ -859,6 +846,7 @@ const styles = StyleSheet.create({
     borderRadius: 10, flexDirection: 'row', alignItems: 'center',
   },
   inputFlex: { flex: 1, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16 },
+  inputGap: { marginTop: 10 },
   eyeBtn: { paddingHorizontal: 14, paddingVertical: 10 },
   eyeText: { color: '#1565c0', fontWeight: '600', fontSize: 13 },
   button: {
@@ -967,8 +955,4 @@ const styles = StyleSheet.create({
     backgroundColor: '#c62828', borderRadius: 10, paddingVertical: 12,
     alignItems: 'center', marginTop: 4,
   },
-  summaryChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  logEntry: { paddingVertical: 5, borderTopWidth: 1, borderTopColor: '#f0f4f8' },
-  logMeta: { fontSize: 11, color: '#90a4ae', fontWeight: '700', fontFamily: 'monospace' },
-  logText: { fontSize: 12, color: '#37474f', fontFamily: 'monospace', lineHeight: 16, marginTop: 1 },
 });
