@@ -1,4 +1,4 @@
-// NetBondhu router engine (React Native) — JavaScript port of the classic
+// Router Sync engine (React Native) — JavaScript port of the classic
 // LuCI (C6U) protocol used by the Mercusys MR80X panel. Wire behaviour is
 // identical to the verified Node version. Pure-JS crypto (node-forge +
 // crypto-js) so it runs inside Expo Go. Read-only.

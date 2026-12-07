@@ -391,7 +391,7 @@ function AppInner() {
       <SafeAreaView style={styles.safe}>
         <StatusBar style="dark" />
         <View style={styles.loginWrap}>
-          <Text style={styles.logo}>NetBondhu</Text>
+          <Text style={styles.logo}>Router Sync</Text>
           <Text style={styles.subtitle}>Mercusys MR80X · {ROUTER_HOST}</Text>
           <View style={styles.inputRow}>
             <TextInput
@@ -457,7 +457,7 @@ function AppInner() {
     <SafeAreaView style={styles.safe}>
       <StatusBar style="dark" />
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>NetBondhu</Text>
+        <Text style={styles.headerTitle}>Router Sync</Text>
         <View style={styles.headerRight}>
           <View style={[styles.dot, { backgroundColor: connected ? '#2e7d32' : '#c62828' }]} />
           <Text style={styles.headerStatus}>{connected ? 'Online' : 'Offline'}</Text>
