@@ -309,6 +309,42 @@ export class RouterClient {
     };
   }
 
+  // One fast CPU/memory sample for the live graph. Prefers the light
+  // perf form; if this firmware answers it without values, falls back
+  // to the main status form (CPU/memory values only, nothing else is
+  // parsed from it). Returns { cpu, mem, fast } or null on failure.
+  async getPerfSample() {
+    if (this._perfFormOk !== false) {
+      try {
+        const d = await this.request('admin/status?form=perf', 'operation=read');
+        if (d && (d.cpu_usage != null || d.mem_usage != null)) {
+          this._perfFormOk = true;
+          this._perfFails = 0;
+          return {
+            cpu: d.cpu_usage != null ? Math.round(d.cpu_usage * 100) : null,
+            mem: d.mem_usage != null ? Math.round(d.mem_usage * 100) : null,
+            fast: true,
+          };
+        }
+        this._perfFormOk = false; // answered, but no CPU/memory values
+      } catch {
+        this._perfFails = (this._perfFails || 0) + 1;
+        if (this._perfFails >= 3) this._perfFormOk = false;
+        if (this._perfFormOk !== false) return null; // retry perf next tick
+      }
+    }
+    try {
+      const m = await this.request(
+        'admin/status?form=all&operation=read', 'operation=read');
+      if (!m) return null;
+      return {
+        cpu: m.cpu_usage != null ? Math.round(m.cpu_usage * 100) : null,
+        mem: m.mem_usage != null ? Math.round(m.mem_usage * 100) : null,
+        fast: false,
+      };
+    } catch { return null; }
+  }
+
   async getFirmware() {
     try {
       const d = await this.request('admin/firmware?form=upgrade', 'operation=read');
@@ -431,17 +467,38 @@ export class RouterClient {
     } catch { return []; }
   }
 
+  // System log rows (form verified against the reference library):
+  // each row is { time, type, level, content }, oldest first.
+  async getSystemLog() {
+    try {
+      const d = await this.request('admin/syslog?form=log', 'operation=load');
+      const entries = this._rows(d, 'log').map((r) => ({
+        time: r.time || '',
+        type: r.type || '',
+        level: r.level || '',
+        text: r.content || '',
+      })).filter((e) => e.text || e.time);
+      // Normalise to newest first for display.
+      if (entries.length > 1 && entries[0].time &&
+          entries[entries.length - 1].time > entries[0].time) {
+        entries.reverse();
+      }
+      return entries;
+    } catch { return []; }
+  }
+
   // Everything the "More" tab shows, fetched once after login.
   async getExtras() {
-    const [leases, reservations, forwards, accessControl, mesh] =
+    const [leases, reservations, forwards, accessControl, mesh, syslog] =
       await Promise.all([
         this.getDhcpLeases(),
         this.getReservations(),
         this.getPortForwards(),
         this.getAccessControl(),
         this.getMeshNodes(),
+        this.getSystemLog(),
       ]);
-    return { leases, reservations, forwards, accessControl, mesh };
+    return { leases, reservations, forwards, accessControl, mesh, syslog };
   }
 
   // Round-trip time to the router itself (unauthenticated keys form).

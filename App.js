@@ -114,8 +114,9 @@ function Bar({ label, pct }) {
   );
 }
 
-// Rolling CPU / memory history (one point per refresh, ~5 minutes).
-function LiveGraph({ data }) {
+// Rolling CPU / memory history, fed by the fast perf poller
+// (1s samples when the perf form answers, otherwise 3s samples).
+function LiveGraph({ data, secsPerPoint = 10 }) {
   const W = 300;
   const H = 90;
   const toPoints = (key) =>
@@ -142,7 +143,7 @@ function LiveGraph({ data }) {
           <View style={[styles.legendDot, { backgroundColor: '#ef6c00' }]} />
           <Text style={styles.legendText}>Memory</Text>
         </View>
-        <Text style={styles.legendText}>last {data.length * 10}s</Text>
+        <Text style={styles.legendText}>last {Math.round(data.length * secsPerPoint)}s</Text>
       </View>
     </View>
   );
@@ -192,11 +193,14 @@ function AppInner() {
   const [liveLabel, setLiveLabel] = useState('');
   const [results, setResults] = useState([]);
   const [history, setHistory] = useState([]);
+  const [sampleSec, setSampleSec] = useState(10);
   const [newDevices, setNewDevices] = useState([]);
   const [rebooting, setRebooting] = useState(false);
   const knownMacsRef = useRef(null);
   const clientRef = useRef(null);
   const timerRef = useRef(null);
+  const fastTimerRef = useRef(null);
+  const fastAliveRef = useRef(false);
   const refreshingRef = useRef(false);
   const prevC64TrafficRef = useRef(null);
   const fadeRef = useRef(new Animated.Value(1));
@@ -223,8 +227,10 @@ function AppInner() {
       setWarpState(flowing ? 'active' : 'idle');
       prevC64TrafficRef.current = c64.trafficBytes;
     }
-    if (st.cpuPct != null && st.memPct != null) {
-      setHistory((prev) => [...prev.slice(-29), { cpu: st.cpuPct, mem: st.memPct }]);
+    if (st.cpuPct != null && st.memPct != null && !fastAliveRef.current) {
+      // Seed the graph from the 10s refresh only until the fast
+      // perf poller delivers its first sample; it owns the graph after that.
+      setHistory((prev) => [...prev.slice(-149), { cpu: st.cpuPct, mem: st.memPct }]);
     }
     if (knownMacsRef.current === null) {
       // First load after login: everything present is the baseline.
@@ -253,6 +259,55 @@ function AppInner() {
     }
   };
 
+  const applyPerfSample = (s) => {
+    fastAliveRef.current = true;
+    setSampleSec(s.fast ? 1 : 3);
+    setStatus((prev) => (prev ? {
+      ...prev,
+      cpuPct: s.cpu != null ? s.cpu : prev.cpuPct,
+      memPct: s.mem != null ? s.mem : prev.memPct,
+    } : prev));
+    setHistory((prev) => {
+      const last = prev[prev.length - 1] || { cpu: 0, mem: 0 };
+      const pt = {
+        cpu: s.cpu != null ? s.cpu : last.cpu,
+        mem: s.mem != null ? s.mem : last.mem,
+      };
+      const cap = s.fast ? 150 : 50; // ~2.5 minutes of samples either way
+      return [...prev.slice(-(cap - 1)), pt];
+    });
+  };
+
+  // Serialised fast poller: the next poll is scheduled only after the
+  // previous one finished, so requests never overlap. Errors skip one
+  // sample quietly and the 10s main refresh is untouched.
+  const fastTick = async () => {
+    fastTimerRef.current = null;
+    if (!clientRef.current) return;
+    let delay = 1000;
+    try {
+      const s = await clientRef.current.getPerfSample();
+      if (s) {
+        delay = s.fast ? 1000 : 3000;
+        if (s.cpu != null || s.mem != null) applyPerfSample(s);
+      }
+    } catch { /* skip this sample */ }
+    if (clientRef.current) {
+      fastTimerRef.current = setTimeout(fastTick, delay);
+    }
+  };
+
+  const startFastPoll = () => {
+    if (fastTimerRef.current) return;
+    fastTimerRef.current = setTimeout(fastTick, 1000);
+  };
+
+  const stopFastPoll = () => {
+    if (fastTimerRef.current) clearTimeout(fastTimerRef.current);
+    fastTimerRef.current = null;
+    fastAliveRef.current = false;
+  };
+
   const connect = async () => {
     setBusy(true);
     setError('');
@@ -270,6 +325,7 @@ function AppInner() {
       setPorts(await client.getPorts());
       setExtras(await client.getExtras());
       setTab('status');
+      startFastPoll();
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
       setError(`Could not log in (step: ${step}). ${msg}`);
@@ -283,6 +339,8 @@ function AppInner() {
   const disconnect = async () => {
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = null;
+    stopFastPoll();
+    setSampleSec(10);
     const client = clientRef.current;
     clientRef.current = null;
     setStatus(null);
@@ -312,6 +370,7 @@ function AppInner() {
             const client = clientRef.current;
             if (timerRef.current) clearInterval(timerRef.current);
             timerRef.current = null;
+            stopFastPoll();
             clientRef.current = null;
             if (client) { try { await client.reboot(); } catch { /* already sent */ } }
             setStatus(null);
@@ -443,6 +502,15 @@ function AppInner() {
     if (b.isC64) return 1;
     return (b.trafficBytes || 0) - (a.trafficBytes || 0);
   });
+  const bandCounts = { g24: 0, g5: 0, wired: 0 };
+  let totalTrafficBytes = 0;
+  for (const d of status.devices) {
+    const t = String(d.type || '').toLowerCase();
+    if (t === 'wired') bandCounts.wired += 1;
+    else if (t.includes('2.4')) bandCounts.g24 += 1;
+    else if (t.includes('5')) bandCounts.g5 += 1;
+    totalTrafficBytes += d.trafficBytes || 0;
+  }
   const contentAnim = {
     opacity: fadeRef.current,
     transform: [{
@@ -485,7 +553,7 @@ function AppInner() {
                 <Bar label="CPU" pct={status.cpuPct} />
                 <Bar label="Memory" pct={status.memPct} />
                 {history.length >= 2
-                  ? <LiveGraph data={history} />
+                  ? <LiveGraph data={history} secsPerPoint={sampleSec} />
                   : <Text style={styles.emptyText}>Live graph is collecting data…</Text>}
               </View>
 
@@ -507,6 +575,17 @@ function AppInner() {
                     the WARP entry off/on.
                   </Text>
                 )}
+              </View>
+
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Network summary</Text>
+                <View style={styles.summaryChips}>
+                  <Text style={styles.devChip}>{status.devices.length} devices</Text>
+                  <Text style={styles.devChip}>2.4G · {bandCounts.g24}</Text>
+                  <Text style={styles.devChip}>5G · {bandCounts.g5}</Text>
+                  <Text style={styles.devChip}>Wired · {bandCounts.wired}</Text>
+                  <Text style={styles.devChip}>Total traffic {fmtBytes(totalTrafficBytes)}</Text>
+                </View>
               </View>
 
               <View style={styles.card}>
@@ -699,6 +778,19 @@ function AppInner() {
                     sub={`${n.ip || ''}${n.role ? ` · ${n.role}` : ''}${n.status ? ` · ${n.status}` : ''}${n.clients != null ? ` · ${n.clients} clients` : ''}`} />
                 ))}
               </View>
+
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>System log ({(extras.syslog || []).length})</Text>
+                {(extras.syslog || []).length === 0 && <Text style={styles.emptyText}>No log entries found.</Text>}
+                {(extras.syslog || []).slice(0, 50).map((e, i) => (
+                  <View key={i} style={styles.logEntry}>
+                    <Text style={styles.logMeta}>
+                      {[e.time, e.type, e.level].filter(Boolean).join(' · ')}
+                    </Text>
+                    <Text style={styles.logText}>{e.text}</Text>
+                  </View>
+                ))}
+              </View>
             </>
           )}
 
@@ -875,4 +967,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#c62828', borderRadius: 10, paddingVertical: 12,
     alignItems: 'center', marginTop: 4,
   },
+  summaryChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  logEntry: { paddingVertical: 5, borderTopWidth: 1, borderTopColor: '#f0f4f8' },
+  logMeta: { fontSize: 11, color: '#90a4ae', fontWeight: '700', fontFamily: 'monospace' },
+  logText: { fontSize: 12, color: '#37474f', fontFamily: 'monospace', lineHeight: 16, marginTop: 1 },
 });
