@@ -14,6 +14,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Path, Polyline } from 'react-native-svg';
+import { NetworkInfo } from 'react-native-network-info';
 import { RouterClient } from './src/engine';
 import { pingInternet, testDownload, testUpload } from './src/speedtest';
 
@@ -73,6 +74,26 @@ function kindLabel(d) {
   if (d.deviceType === 'pc') return 'PC';
   if (d.deviceType) return 'Device';
   return null;
+}
+
+// Secondary-router detection (Feature H): a connected device counts as
+// a secondary router when its name / deviceTag / type / deviceType smells
+// like a router, when it is a known mesh agent, or when it is the C64.
+const ROUTER_KEYWORDS = [
+  'router', 'archer', 'mercusys', 'tp-link', 'tplink',
+  'netgear', 'asus', 'gateway',
+];
+const ROUTER_MODEL_RE = /(^|[^a-z0-9])(c64|c54|mr80x)([^a-z0-9]|$)/;
+
+function looksLikeRouter(d) {
+  const hay = `${d.name || ''} ${d.deviceTag || ''} ${d.type || ''} ${d.deviceType || ''}`
+    .toLowerCase();
+  if (ROUTER_KEYWORDS.some((k) => hay.includes(k))) return true;
+  return ROUTER_MODEL_RE.test(hay);
+}
+
+function normMac(mac) {
+  return String(mac || '').toUpperCase().replace(/:/g, '-');
 }
 
 const GAUGE_MAX = 250; // Mbps at full sweep
@@ -185,6 +206,8 @@ const TABS = [
 function AppInner() {
   const [password, setPassword] = useState('');
   const [routerIp, setRouterIp] = useState(DEFAULT_ROUTER_IP);
+  const [detecting, setDetecting] = useState(false);
+  const [detectInfo, setDetectInfo] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyText, setBusyText] = useState('');
@@ -317,6 +340,30 @@ function AppInner() {
     fastAliveRef.current = false;
   };
 
+  // Feature I: fill the Router IP field with the gateway of the WiFi
+  // this phone is connected to right now. Runs only on tap. Fail-soft:
+  // any problem (no WiFi, native module unavailable in Expo Go, router
+  // reports 0.0.0.0) just shows a hint to type the IP manually.
+  const detectGateway = async () => {
+    if (detecting) return;
+    setDetecting(true);
+    setDetectInfo(null);
+    try {
+      const gw = await NetworkInfo.getGatewayIPAddress();
+      const ip = gw ? String(gw).trim() : '';
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && ip !== '0.0.0.0') {
+        setRouterIp(ip);
+        setDetectInfo({ ok: true, text: `Detected from your WiFi: ${ip}` });
+      } else {
+        setDetectInfo({ ok: false, text: 'Could not detect — please type the IP' });
+      }
+    } catch {
+      setDetectInfo({ ok: false, text: 'Could not detect — please type the IP' });
+    } finally {
+      setDetecting(false);
+    }
+  };
+
   const connect = async () => {
     setBusy(true);
     setError('');
@@ -354,6 +401,7 @@ function AppInner() {
     clientRef.current = null;
     setStatus(null);
     setPassword('');
+    setDetectInfo(null);
     setExtras(null);
     setResults([]);
     setHistory([]);
@@ -384,6 +432,7 @@ function AppInner() {
             if (client) { try { await client.reboot(); } catch { /* already sent */ } }
             setStatus(null);
             setPassword('');
+            setDetectInfo(null);
             setExtras(null);
             setHistory([]);
             setNewDevices([]);
@@ -466,11 +515,22 @@ function AppInner() {
               style={styles.inputFlex}
               placeholder="Router IP"
               value={routerIp}
-              onChangeText={setRouterIp}
+              onChangeText={(t) => { setRouterIp(t); setDetectInfo(null); }}
               autoCapitalize="none"
               autoCorrect={false}
             />
+            <Pressable
+              style={styles.eyeBtn}
+              onPress={detectGateway}
+              disabled={detecting}>
+              <Text style={styles.eyeText}>{detecting ? 'Detecting…' : 'Detect'}</Text>
+            </Pressable>
           </View>
+          {!!detectInfo && (
+            <Text style={detectInfo.ok ? styles.detectOk : styles.detectErr}>
+              {detectInfo.text}
+            </Text>
+          )}
           <View style={[styles.inputRow, styles.inputGap]}>
             <TextInput
               style={styles.inputFlex}
@@ -516,6 +576,47 @@ function AppInner() {
         : 'C64 not found on the network';
   const warpColor =
     warpState === 'active' ? '#2e7d32' : warpState === 'idle' ? '#ef6c00' : '#c62828';
+  // Feature H: scan what the app already fetched for secondary routers —
+  // the C64 (WARP link), router-looking devices, and EasyMesh agents.
+  // The connected router itself (mesh controller / the host IP) is never
+  // listed. When nothing is found the card below renders nothing at all.
+  const secondaryRouters = (() => {
+    const out = [];
+    const seenKeys = new Set();
+    const add = (entry) => {
+      const key = entry.device
+        ? entry.device.mac
+        : normMac(entry.mesh && entry.mesh.mac) || (entry.mesh && entry.mesh.ip) || '';
+      if (key) {
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+      }
+      out.push(entry);
+    };
+    if (c64) add({ device: c64, warpLink: true });
+    for (const d of status.devices) {
+      if (!d.isC64 && looksLikeRouter(d)) add({ device: d, warpLink: false });
+    }
+    const hostIp = normalizeHost(routerIp).replace(/^https?:\/\//, '').split(':')[0];
+    for (const n of (extras ? extras.mesh : [])) {
+      const role = String(n.role || '').toLowerCase();
+      if (/controller|master|main/.test(role)) continue; // the main router
+      if (n.ip && n.ip === hostIp) continue; // also the main router
+      const match = n.mac
+        ? status.devices.find((d) => d.mac === normMac(n.mac))
+        : null;
+      if (match) {
+        // Already listed as a device entry, or add it backed by its
+        // live device data (mesh membership alone qualifies it).
+        if (!out.some((e) => e.device && e.device.mac === match.mac)) {
+          add({ device: match, warpLink: match.isC64, mesh: n });
+        }
+      } else {
+        add({ mesh: n });
+      }
+    }
+    return out;
+  })();
   const sortedDevices = [...status.devices].sort((a, b) => {
     if (a.isC64) return -1;
     if (b.isC64) return 1;
@@ -567,25 +668,54 @@ function AppInner() {
                   : <Text style={styles.emptyText}>Live graph is collecting data…</Text>}
               </View>
 
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>WARP / C64 link</Text>
-                <View style={styles.warpRow}>
-                  <View style={[styles.dot, { backgroundColor: warpColor }]} />
-                  <Text style={styles.warpText}>{warpText}</Text>
+              {secondaryRouters.length > 0 && (
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Secondary Router</Text>
+                  {secondaryRouters.map((e, idx) => {
+                    const d = e.device;
+                    const n = e.mesh;
+                    const key = d ? d.mac : normMac(n && n.mac) || (n && n.ip) || `sr-${idx}`;
+                    return (
+                      <View key={key} style={idx > 0 ? styles.secondaryItem : null}>
+                        {e.warpLink ? (
+                          <>
+                            <View style={styles.warpRow}>
+                              <View style={[styles.dot, { backgroundColor: warpColor }]} />
+                              <Text style={styles.warpText}>{warpText}</Text>
+                            </View>
+                            <Text style={styles.warpSub}>
+                              {displayName(d)} · {d.ip} · ↓ {fmtSpeed(d.downBps)} · ↑ {fmtSpeed(d.upBps)} · total {fmtBytes(d.trafficBytes)} · online {fmtDuration(d.onlineSec)}
+                            </Text>
+                            {warpState !== 'active' && (
+                              <Text style={styles.warpHint}>
+                                If the C64 network has no internet, WARP may be disconnected.
+                                Check VPN Client in the router panel (mwlogin.net) and toggle
+                                the WARP entry off/on.
+                              </Text>
+                            )}
+                          </>
+                        ) : d ? (
+                          <>
+                            <Text style={styles.warpText}>{displayName(d)}</Text>
+                            <Text style={styles.warpSub}>
+                              {d.ip} · ↓ {fmtSpeed(d.downBps)} · ↑ {fmtSpeed(d.upBps)} · total {fmtBytes(d.trafficBytes)} · online {fmtDuration(d.onlineSec)}
+                            </Text>
+                          </>
+                        ) : (
+                          <>
+                            <Text style={styles.warpText}>{n.name || n.model || 'Mesh node'}</Text>
+                            <Text style={styles.warpSub}>
+                              {[n.ip, n.model, n.role, n.status,
+                                n.clients != null ? `${n.clients} clients` : null,
+                              ].filter(Boolean).join(' · ')}
+                            </Text>
+                          </>
+                        )}
+                      </View>
+                    );
+                  })}
                 </View>
-                {c64 && (
-                  <Text style={styles.warpSub}>
-                    {c64.ip} · ↓ {fmtSpeed(c64.downBps)} · ↑ {fmtSpeed(c64.upBps)} · total {fmtBytes(c64.trafficBytes)} · online {fmtDuration(c64.onlineSec)}
-                  </Text>
-                )}
-                {warpState !== 'active' && (
-                  <Text style={styles.warpHint}>
-                    If the C64 network has no internet, WARP may be disconnected.
-                    Check VPN Client in the router panel (mwlogin.net) and toggle
-                    the WARP entry off/on.
-                  </Text>
-                )}
-              </View>
+              )}
 
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>WiFi</Text>
@@ -886,6 +1016,12 @@ const styles = StyleSheet.create({
   warpText: { fontSize: 14, color: '#263238', fontWeight: '500', flex: 1 },
   warpSub: { fontSize: 12, color: '#78909c', marginTop: 6, lineHeight: 17 },
   warpHint: { fontSize: 12, color: '#ef6c00', marginTop: 6, lineHeight: 17 },
+  secondaryItem: {
+    marginTop: 10, paddingTop: 10,
+    borderTopWidth: 1, borderTopColor: '#f0f4f8',
+  },
+  detectOk: { fontSize: 12, color: '#2e7d32', marginTop: 6 },
+  detectErr: { fontSize: 12, color: '#c62828', marginTop: 6 },
   deviceCard: {
     borderWidth: 1, borderColor: '#d7e5f2', backgroundColor: '#fbfdff',
     borderRadius: 12, padding: 10, marginTop: 10,

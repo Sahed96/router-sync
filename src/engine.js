@@ -273,6 +273,7 @@ export class RouterClient {
         onlineSec: s.onlineTime || 0,
         signal: typeof s.signal === 'number' ? s.signal : null,
         deviceType: s.deviceType || null,
+        deviceTag: s.deviceTag || '',
         isC64: mac === C64_MAC,
       });
     };
