@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -508,6 +509,7 @@ function AppInner() {
       <SafeAreaView style={styles.safe}>
         <StatusBar style="dark" />
         <View style={styles.loginWrap}>
+          <Image source={require('./assets/icon.png')} style={styles.logoImg} />
           <Text style={styles.logo}>Router Sync</Text>
           <Text style={styles.subtitle}>Mercusys MR80X · {routerIp.trim() || DEFAULT_ROUTER_IP}</Text>
           <View style={styles.inputRow}>
@@ -969,6 +971,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   scroll: { padding: 16, paddingBottom: 24 },
   loginWrap: { flex: 1, justifyContent: 'center', padding: 24 },
+  logoImg: { width: 120, height: 120, borderRadius: 26, alignSelf: 'center', marginBottom: 14 },
   logo: { fontSize: 34, fontWeight: '700', color: '#1565c0', textAlign: 'center' },
   subtitle: { fontSize: 13, color: '#607d8b', textAlign: 'center', marginTop: 4, marginBottom: 28 },
   inputRow: {
